@@ -10,6 +10,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 
+mod registry_canister;
+mod storage_canister;
+mod scrape;
+
 #[derive(Debug, Deserialize)]
 struct MopsManifest {
     name: String,
@@ -580,7 +584,7 @@ fn init_override(manifest: &MopsManifest) -> Result<PathBuf> {
     let out_path = PathBuf::from_str(&format!("overrides/{}", manifest.name)).unwrap();
     if out_path.exists() {
         println!("Skip cloning existing override at: {out_path:?}");
-        return Ok(out_path)
+        return Ok(out_path);
     }
     let mut git_clone = Command::new("git");
     git_clone
@@ -632,6 +636,8 @@ enum Commands {
     InitOverrides,
     /// Adds an override for a package
     AddOverride { package: String },
+    /// Fetches package information from the registry
+    FetchPackage { package: String },
 }
 
 fn main() -> Result<()> {
@@ -645,7 +651,11 @@ fn main() -> Result<()> {
 
             for entry in fs::read_dir("./patches")? {
                 let patch_path = entry?.path();
-                let file_name = patch_path.file_name().unwrap().to_string_lossy().to_string();
+                let file_name = patch_path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
                 let package_name = file_name.strip_suffix(".patch").unwrap();
                 let manifest = cleaned
                     .iter()
@@ -653,7 +663,10 @@ fn main() -> Result<()> {
                     .ok_or_else(|| anyhow!("Patch for unknown package: {}", package_name))?;
                 let override_path = init_override(manifest)?;
                 let mut git_apply = Command::new("git");
-                git_apply.arg("apply").arg(patch_path.canonicalize()?).current_dir(override_path);
+                git_apply
+                    .arg("apply")
+                    .arg(patch_path.canonicalize()?)
+                    .current_dir(override_path);
                 if !git_apply.status()?.success() {
                     eprintln!("Failed to apply patch for {package_name}")
                 }
@@ -668,6 +681,15 @@ fn main() -> Result<()> {
         Commands::AddOverride { package } => {
             let cleaned = cleaned_manifests()?;
             override_package(&package, cleaned)?;
+        }
+        Commands::FetchPackage { package } => {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                let mut out_path = PathBuf::new();
+                out_path.push(&package);
+                fs::create_dir_all(&out_path).unwrap();
+                scrape::download_latest(&package, &out_path).await;
+            });
         }
     }
     Ok(())
